@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=bt-sync
+GenericName=Bluetooth Dual-Boot Sync
+Comment=Keep Bluetooth devices paired in both Fedora and Windows
+Exec=bt-sync-gui
+Icon=preferences-system-bluetooth
+Terminal=false
+Categories=Settings;HardwareSettings;Qt;
+Keywords=bluetooth;windows;dual boot;pairing;

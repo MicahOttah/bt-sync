@@ -1,0 +1,17 @@
+[Unit]
+Description=Share Bluetooth pairing keys with Windows (bt-sync)
+# Run before bluetoothd starts at boot, and after it has stopped at shutdown,
+# so BlueZ never holds the key files open while they change.
+Before=bluetooth.service
+After=local-fs.target
+RequiresMountsFor=/var/lib/bluetooth
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/bt-sync sync
+ExecStop=/usr/bin/bt-sync sync
+TimeoutSec=120
+
+[Install]
+WantedBy=multi-user.target
