@@ -145,7 +145,6 @@ class Window(QWidget):
             helper.output.connect(self.log_text)
         self.busy = 0
         self.choices = {}
-        self.hinted_tray = False
 
         self.summary = QLabel()
         self.summary.setWordWrap(True)
@@ -376,14 +375,12 @@ class Window(QWidget):
             helper.stop()
 
     def closeEvent(self, event):
+        # Keep running in the tray. No hint: the desktop may hide the icon, and
+        # the Quit button and tray menu both quit.
         tray = getattr(self, "tray", None)
         if tray and tray.isVisible():
             event.ignore()
             self.hide()
-            if not self.hinted_tray:
-                tray.showMessage("bt-sync", "Still running in the tray. Right-click the icon and "
-                                 "choose Quit to stop it.", QSystemTrayIcon.Information)
-                self.hinted_tray = True
         else:
             event.accept()
             QApplication.quit()

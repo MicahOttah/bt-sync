@@ -7,6 +7,9 @@ remembers one key per adapter. bt-sync copies the keys between BlueZ and the
 Windows registry so both OSes use the same one. Works with classic and LE
 devices, including LE devices that change address.
 
+Made to ease the move from Windows to Linux and to help out fellow
+dual-booters.
+
 Everything runs on Fedora. Nothing gets installed on Windows.
 
 ## Requirements

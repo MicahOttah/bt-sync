@@ -1,5 +1,5 @@
 Name:           bt-sync
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Share Bluetooth pairing keys between Fedora and Windows on a dual-boot PC
 License:        GPL-3.0-or-later
@@ -92,5 +92,10 @@ install -Dpm 0644 /dev/null %{buildroot}%{_localstatedir}/log/bt-sync.log
 %{_datadir}/icons/hicolor/scalable/apps/bt-sync.svg
 
 %changelog
+* Fri Dec 18 2026 MicahOttah <7369081+MicahOttah@users.noreply.github.com> - 0.2.0-1
+- Match LE devices paired under different addresses by Device ID (PnP ID) and move the BlueZ entry to the Windows address
+- Create missing LinkKey, LTK and IRK sections on import; in_sync no longer treats a missing section as in sync
+- Write only the LTK sections BlueZ reads; Secure Connections updates both roles
+- Read Windows device names; own solid icon for the window, tray and desktop entry
 * Fri Dec 11 2026 MicahOttah <7369081+MicahOttah@users.noreply.github.com> - 0.1.0-1
 - First package
