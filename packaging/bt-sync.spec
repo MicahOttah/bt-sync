@@ -50,6 +50,8 @@ install -Dpm 0644 packaging/bt-sync.service %{buildroot}%{_unitdir}/bt-sync.serv
 install -Dpm 0644 packaging/bt-sync.conf %{buildroot}%{_sysconfdir}/bt-sync.conf
 install -Dpm 0644 packaging/io.github.micahottah.bt-sync.policy \
     %{buildroot}%{_datadir}/polkit-1/actions/io.github.micahottah.bt-sync.policy
+install -Dpm 0644 btsync/bt-sync.svg \
+    %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/bt-sync.svg
 desktop-file-install --dir=%{buildroot}%{_datadir}/applications \
     packaging/io.github.micahottah.bt-sync.desktop
 install -dm 0755 %{buildroot}%{_sharedstatedir}/bt-sync
@@ -87,6 +89,7 @@ install -Dpm 0644 /dev/null %{buildroot}%{_localstatedir}/log/bt-sync.log
 %{python3_sitelib}/btsync/gui.py
 %{python3_sitelib}/btsync/__pycache__/gui.*
 %{_datadir}/applications/io.github.micahottah.bt-sync.desktop
+%{_datadir}/icons/hicolor/scalable/apps/bt-sync.svg
 
 %changelog
 * Fri Dec 11 2026 MicahOttah <7369081+MicahOttah@users.noreply.github.com> - 0.1.0-1

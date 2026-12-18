@@ -3,7 +3,9 @@
 
 Windows key model, as read from the SYSTEM hive:
     {adapter_flat: {"classic": {dev_flat: bytes},
-                    "le": {dev_flat: {value_name: bytes | int}}}}
+                    "le": {dev_flat: {value_name: bytes | int}},
+                    "names": {dev_flat: device name},
+                    "ids": {dev_flat: (source, vendor, product, version)}}}
 BlueZ "info" files are handled as configparser objects already in memory.
 """
 import configparser
@@ -51,10 +53,62 @@ def find_moved(names, dev, win_devs):
     return cands[0] if len(cands) == 1 else None
 
 
-def apply_classic(cp, key):
-    """Put a Windows link key into a BlueZ info. Returns 'missing', 'same' or 'updated'."""
+def device_id(cp):
+    """The Bluetooth Device ID (PnP ID) a BlueZ info holds, or None.
+
+    BlueZ keeps it in the [DeviceID] section: Source, Vendor, Product, Version.
+    Windows keeps the same record for a paired device, so the two sides can
+    tell that a device is the same one even when the address differs."""
+    if not cp.has_section("DeviceID"):
+        return None
+    section = cp["DeviceID"]
+
+    def number(name):
+        try:
+            return int(section.get(name, 0))
+        except ValueError:
+            return 0
+
+    source, vendor, product = number("Source"), number("Vendor"), number("Product")
+    if not vendor and not product:
+        return None
+    return (source, vendor, product, number("Version"))
+
+
+def same_device(first, second):
+    """True when two Device IDs (see device_id) name the same device model."""
+    return first is not None and second is not None and first[:3] == second[:3]
+
+
+def ltk_groups(cp, vals, create=False):
+    """BlueZ sections to write the LE key of a Windows pairing into.
+
+    BlueZ reads LongTermKey when it is the central, and PeripheralLongTermKey
+    when it is the peripheral (SlaveLongTermKey is the older name for that
+    section and is only read when PeripheralLongTermKey is missing). Secure
+    Connections (the Windows entry carries a CSRK) has one key for both roles;
+    legacy pairing has one key per role, and BlueZ writes the peripheral's."""
+    central = [s for s in ("LongTermKey",) if cp.has_section(s)]
+    peripheral = [s for s in ("PeripheralLongTermKey", "SlaveLongTermKey")
+                  if cp.has_section(s)][:1]
+    present = central + peripheral
+    if present:
+        return present if vals.get("CSRK") else present[:1]
+    if not create:
+        return []
+    if vals.get("CSRK"):
+        return ["LongTermKey", "PeripheralLongTermKey"]
+    return ["PeripheralLongTermKey", "SlaveLongTermKey"]
+
+
+def apply_classic(cp, key, create=False):
+    """Put a Windows link key into a BlueZ info. Returns 'missing', 'same' or 'updated'.
+    With create, a [LinkKey] section is added when the info has none."""
     if not cp.has_section("LinkKey"):
-        return "missing"
+        if not create:
+            return "missing"
+        cp.add_section("LinkKey")
+        cp["LinkKey"]["Type"] = "4"
     new = key.hex().upper()
     if cp["LinkKey"].get("Key") == new:
         return "same"
@@ -62,21 +116,28 @@ def apply_classic(cp, key):
     return "updated"
 
 
-def apply_le(cp, vals, reverse_irk):
+def apply_le(cp, vals, reverse_irk, create=False):
     """Put Windows LE values into a BlueZ info.
-    Returns (section name or None if no LTK section, whether anything changed)."""
-    sec = ltk_section(cp)
-    if not sec:
+    Returns (section name or None if no LTK section, whether anything changed).
+    With create, the LTK and IRK sections are added when the info has none."""
+    groups = ltk_groups(cp, vals, create)
+    if not groups:
         return None, False
+    sec = ltk_section(cp) or groups[0]
     before = {k: dict(cp[k]) for k in cp.sections()}
-    cp[sec]["Key"] = vals["LTK"].hex().upper()
-    if vals.get("KeyLength"):
-        cp[sec]["EncSize"] = str(vals["KeyLength"])
-    if "EDIV" in vals:
-        cp[sec]["EDiv"] = str(vals["EDIV"])
-    if "ERand" in vals:
-        cp[sec]["Rand"] = str(vals["ERand"])
-    if "IRK" in vals and cp.has_section("IdentityResolvingKey"):
+    for group in groups:
+        if not cp.has_section(group):
+            cp.add_section(group)
+        cp[group]["Key"] = vals["LTK"].hex().upper()
+        if vals.get("KeyLength"):
+            cp[group]["EncSize"] = str(vals["KeyLength"])
+        if "EDIV" in vals:
+            cp[group]["EDiv"] = str(vals["EDIV"])
+        if "ERand" in vals:
+            cp[group]["Rand"] = str(vals["ERand"])
+    if "IRK" in vals and (cp.has_section("IdentityResolvingKey") or create):
+        if not cp.has_section("IdentityResolvingKey"):
+            cp.add_section("IdentityResolvingKey")
         cp["IdentityResolvingKey"]["Key"] = irk_to_linux(vals["IRK"], reverse_irk)
     return sec, before != {k: dict(cp[k]) for k in cp.sections()}
 
@@ -158,11 +219,19 @@ def clone_info(cp):
 
 
 def in_sync(cp, classic, le, reverse_irk):
-    """True when copying the Windows keys into this BlueZ info would change nothing."""
+    """True when both sides hold the same keys for this device.
+
+    A key the Linux side has no place for counts as a difference: the sides
+    then hold different keys for the same device, even when the keys that are
+    there do match."""
     trial = clone_info(cp)
-    if classic is not None and apply_classic(trial, classic) == "updated":
+    if classic is not None and apply_classic(trial, classic) != "same":
         return False
-    return not (le and "LTK" in le and apply_le(trial, le, reverse_irk)[1])
+    if le and "LTK" in le:
+        sec, changed = apply_le(trial, le, reverse_irk)
+        if sec is None or changed:
+            return False
+    return True
 
 
 def decide(synced, linux_fp, windows_fp, last):

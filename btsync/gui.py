@@ -61,11 +61,20 @@ def desktop_file_installed():
     return any((Path(d) / "applications" / f"{APP_ID}.desktop").exists() for d in dirs if d)
 
 
+ICON_FILE = Path(__file__).with_name("bt-sync.svg")
+
+
 def icon(*names):
     for name in names:
         if QIcon.hasThemeIcon(name):
             return QIcon.fromTheme(name)
     return QIcon()
+
+
+def app_icon():
+    """bt-sync's own icon: a solid square, so it does not look like the
+    desktop's Bluetooth settings icon."""
+    return QIcon(str(ICON_FILE)) if ICON_FILE.exists() else icon("preferences-system-bluetooth", "bluetooth")
 
 
 class Helper(QObject):
@@ -128,7 +137,7 @@ class Window(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("bt-sync")
-        self.setWindowIcon(icon("preferences-system-bluetooth", "bluetooth"))
+        self.setWindowIcon(app_icon())
         self.resize(820, 720)
         self.reader = Helper(write=False, parent=self)
         self.writer = Helper(write=True, parent=self)
@@ -357,7 +366,7 @@ class Window(QWidget):
         if on:
             AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
             AUTOSTART.write_text("[Desktop Entry]\nType=Application\nName=bt-sync\n"
-                                 "Exec=bt-sync-gui --tray\nIcon=preferences-system-bluetooth\n"
+                                 "Exec=bt-sync-gui --tray\nIcon=bt-sync\n"
                                  "X-GNOME-Autostart-enabled=true\n")
         elif AUTOSTART.exists():
             AUTOSTART.unlink()
@@ -395,8 +404,7 @@ class Tray(QSystemTrayIcon):
 
     def show_status(self, status):
         level, text = core.status_summary(status)
-        self.setIcon(icon("dialog-warning") if level == "attention"
-                     else icon("preferences-system-bluetooth", "bluetooth"))
+        self.setIcon(icon("dialog-warning") if level == "attention" else app_icon())
         self.setToolTip(f"bt-sync\n{text}")
         if level == "attention" and self.level != "attention":
             self.showMessage("bt-sync", text, QSystemTrayIcon.Warning)

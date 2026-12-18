@@ -227,6 +227,46 @@ class SyncTests(unittest.TestCase):
         self.assertIn("new address", self.run_cli("sync"))
         self.assertTrue((self.adir / core.colon(LE) / "info").exists())
 
+    def test_missing_linux_section_is_a_conflict_not_same(self):
+        # Windows has a link key too, Linux only the LE keys: not in sync.
+        self.hive.model[ADAPTER]["classic"][LE] = NEW
+        out = self.run_cli("status")
+        self.assertIn("CONFLICT", out)
+        self.run_cli("sync", "--resolve", "windows")
+        self.assertEqual(self.read_info(LE)["LinkKey"]["Key"], NEW.hex().upper())
+
+    def test_device_matched_by_id_takes_windows_address_and_keys(self):
+        # Windows knows the LE device under another address, but both sides store
+        # the same Bluetooth Device ID (PnP ID): it is the same device.
+        new = "e5c6a1b2c300"
+        le = self.hive.model[ADAPTER]["le"]
+        le[new] = dict(le.pop(LE), LTK=NEW)
+        self.hive.model[ADAPTER]["ids"] = {new: (2, 13652, 62981, 2048)}
+        path = self.adir / core.colon(LE) / "info"
+        self.write_info(LE, path.read_text()
+                        + "[DeviceID]\nSource=2\nVendor=13652\nProduct=62981\nVersion=2048\n")
+        out = self.run_cli("sync")
+        self.assertIn("new address", out)
+        self.assertFalse((self.adir / core.colon(LE)).exists())
+        self.assertEqual(self.read_info(new)["LongTermKey"]["Key"], NEW.hex().upper())
+        self.assertEqual(self.read_info(new)["General"]["Name"], "Mouse")
+
+    def test_two_alike_devices_are_not_matched_by_id(self):
+        # Same Device ID and name on two Linux devices: too ambiguous to move.
+        new = "e5c6a1b2c300"
+        le = self.hive.model[ADAPTER]["le"]
+        le[new] = dict(le.pop(LE))
+        self.hive.model[ADAPTER]["ids"] = {new: (2, 13652, 62981, 2048)}
+        block = "[DeviceID]\nSource=2\nVendor=13652\nProduct=62981\nVersion=2048\n"
+        self.write_info(LE, (self.adir / core.colon(LE) / "info").read_text() + block)
+        self.write_info("e5c6a1b2c399", "[General]\nName=Mouse\n\n[LongTermKey]\nKey=" + "A" * 32
+                        + "\n\n" + block)
+        out = self.run_cli("status")
+        self.assertIn("only paired in Windows", out)
+        self.assertIn("only paired in Fedora", out)
+        self.assertTrue((self.adir / core.colon(LE) / "info").exists())
+        self.assertFalse((self.adir / core.colon(new)).exists())
+
     def test_dry_run_writes_nothing(self):
         out = self.run_cli("sync", "--resolve", "windows", "--dry-run")
         self.assertIn("Dry run", out)

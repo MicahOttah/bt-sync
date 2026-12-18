@@ -92,6 +92,57 @@ class InfoEditTests(unittest.TestCase):
         self.assertEqual(core.apply_le(cp, {"LTK": LTK}, True), ("PeripheralLongTermKey", True))
         self.assertEqual(core.apply_le(info("[General]\n"), {"LTK": LTK}, True), (None, False))
 
+    def test_apply_classic_create(self):
+        cp = info("[General]\nName=x\n")
+        self.assertEqual(core.apply_classic(cp, LINK, create=True), "updated")
+        self.assertEqual(cp["LinkKey"]["Key"], LINK.hex().upper())
+        self.assertEqual(cp["LinkKey"]["Type"], "4")
+
+    def test_apply_le_create_sections(self):
+        vals = {"LTK": LTK, "KeyLength": 16, "IRK": IRK, "CSRK": b"\x55" * 16}
+        cp = info("[General]\nName=x\n")
+        self.assertEqual(core.apply_le(cp, vals, True, create=True), ("LongTermKey", True))
+        self.assertEqual(cp["LongTermKey"]["Key"], LTK.hex().upper())
+        self.assertEqual(cp["PeripheralLongTermKey"]["Key"], LTK.hex().upper())
+        self.assertEqual(cp["IdentityResolvingKey"]["Key"], IRK[::-1].hex().upper())
+        legacy = info("[General]\nName=x\n")
+        self.assertEqual(core.apply_le(legacy, {"LTK": LTK}, True, create=True),
+                         ("PeripheralLongTermKey", True))
+        self.assertEqual(legacy["SlaveLongTermKey"]["Key"], LTK.hex().upper())
+
+    def test_apply_le_updates_both_roles_when_secure_connections(self):
+        vals = dict(WINDOWS[ADAPTER]["le"][LE], CSRK=b"\x55" * 16)
+        cp = info("[LongTermKey]\nKey=00\n[PeripheralLongTermKey]\nKey=00\n[SlaveLongTermKey]\nKey=00\n")
+        core.apply_le(cp, vals, True)
+        self.assertEqual(cp["LongTermKey"]["Key"], LTK.hex().upper())
+        self.assertEqual(cp["PeripheralLongTermKey"]["Key"], LTK.hex().upper())
+        self.assertEqual(cp["SlaveLongTermKey"]["Key"], "00")  # old name, not read
+        cp = info("[LongTermKey]\nKey=00\n[SlaveLongTermKey]\nKey=00\n")
+        core.apply_le(cp, vals, True)
+        self.assertEqual(cp["LongTermKey"]["Key"], LTK.hex().upper())
+        self.assertEqual(cp["SlaveLongTermKey"]["Key"], LTK.hex().upper())
+
+    def test_apply_le_legacy_updates_one_role_section(self):
+        # Legacy pairing keeps a different key per role: only the section BlueZ
+        # reads for the pairing's role is changed.
+        cp = info("[LongTermKey]\nKey=11\n[PeripheralLongTermKey]\nKey=00\n")
+        core.apply_le(cp, {"LTK": LTK}, True)
+        self.assertEqual(cp["LongTermKey"]["Key"], LTK.hex().upper())
+        self.assertEqual(cp["PeripheralLongTermKey"]["Key"], "00")
+        cp = info("[PeripheralLongTermKey]\nKey=00\n[SlaveLongTermKey]\nKey=00\n")
+        core.apply_le(cp, {"LTK": LTK}, True)
+        self.assertEqual(cp["PeripheralLongTermKey"]["Key"], LTK.hex().upper())
+        self.assertEqual(cp["SlaveLongTermKey"]["Key"], "00")
+
+    def test_device_id(self):
+        self.assertIsNone(core.device_id(info("[General]\nName=x\n")))
+        cp = info("[DeviceID]\nSource=2\nVendor=13652\nProduct=62981\nVersion=2048\n")
+        self.assertEqual(core.device_id(cp), (2, 13652, 62981, 2048))
+        self.assertTrue(core.same_device(core.device_id(cp), (2, 13652, 62981, 0)))
+        self.assertFalse(core.same_device(core.device_id(cp), (2, 9639, 64160, 1288)))
+        self.assertFalse(core.same_device(core.device_id(cp), None))
+        self.assertFalse(core.same_device(None, None))
+
     def test_find_moved(self):
         names = ["E5:C6:A1:B2:C3:99", "11:22:33:44:55:66", "cache"]
         self.assertEqual(core.find_moved(names, LE, set()), "E5:C6:A1:B2:C3:99")
@@ -173,6 +224,15 @@ class SyncTests(unittest.TestCase):
         classic = info(f"[LinkKey]\nKey={LINK.hex().upper()}\n")
         self.assertTrue(core.in_sync(classic, LINK, None, True))
         self.assertFalse(core.in_sync(classic, b"\x01" * 16, None, True))
+
+    def test_in_sync_missing_section_counts_as_difference(self):
+        # Fedora paired the device as classic only, Windows as LE only: the sides
+        # do not hold the same keys, so this is not "in sync".
+        classic = info(f"[LinkKey]\nKey={LINK.hex().upper()}\n")
+        self.assertFalse(core.in_sync(classic, None, self.LE_VALS, True))
+        le = info(LE_INFO)
+        core.apply_le(le, self.LE_VALS, True)
+        self.assertFalse(core.in_sync(le, LINK, None, True))
 
     def test_in_sync_leaves_info_alone(self):
         cp = info(LE_INFO)

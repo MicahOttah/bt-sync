@@ -23,7 +23,9 @@ bt-sync can't create pairings, only match up existing ones. So, once per device:
 2. Reboot and pair it in Windows too. Fedora loses it for now, that's fine.
    Don't remove it from Fedora.
 3. Back in Fedora, sync and keep the Windows key (always keep the side you
-   paired last).
+   paired last). If the device took a new Bluetooth address when Windows
+   paired it, its Fedora entry is matched by the device ID both sides store
+   and moved to the Windows address.
 
 ## Usage
 

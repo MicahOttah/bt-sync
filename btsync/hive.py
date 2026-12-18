@@ -6,6 +6,7 @@ import shutil
 from . import core
 
 KEYS_PATH = ("Services", "BTHPORT", "Parameters", "Keys")
+DEVICES_PATH = ("Services", "BTHPORT", "Parameters", "Devices")
 
 
 class HiveError(Exception):
@@ -48,12 +49,71 @@ def _keys(h):
     return node
 
 
+def _text(data):
+    """A name value (REG_BINARY): UTF-8 or UTF-16 text, without the trailing zero."""
+    for enc in ("utf-8", "utf-16-le"):
+        try:
+            text = data.decode(enc).rstrip("\x00")
+        except UnicodeDecodeError:
+            continue
+        if text.isprintable():
+            return text
+    return ""
+
+
+def read_ids(h):
+    """The Bluetooth Device ID (PnP ID) Windows knows each paired device by:
+    {address: (source, vendor, product, version)}.
+
+    Windows keeps it under Parameters\\Devices\\<address> as VIDType, VID, PID
+    and Version. BlueZ keeps the same record in the [DeviceID] section of an
+    info file, so both sides can name the same device even when the address
+    differs."""
+    node = _child(h, _control_set(h), DEVICES_PATH)
+    ids = {}
+    if not node:
+        return ids
+    for dev in h.node_children(node):
+        found = {}
+        for v in h.node_values(dev):
+            name, (t, data) = h.value_key(v), h.value_value(v)
+            if t == core.REG_DWORD and name in ("VIDType", "VID", "PID", "Version"):
+                found[name] = int.from_bytes(data[:4], "little")
+        if "VID" in found or "PID" in found:
+            ids[h.node_name(dev).lower()] = (found.get("VIDType", 0), found.get("VID", 0),
+                                             found.get("PID", 0), found.get("Version", 0))
+    return ids
+
+
+def read_names(h):
+    """Names Windows knows the paired devices by: {address: name}.
+    Windows keeps them under Parameters\\Devices\\<address> (Name, LEName)."""
+    node = _child(h, _control_set(h), DEVICES_PATH)
+    names = {}
+    if not node:
+        return names
+    for dev in h.node_children(node):
+        found = {}
+        for v in h.node_values(dev):
+            name = h.value_key(v)
+            if name in ("Name", "LEName"):
+                _, data = h.value_value(v)
+                found[name] = _text(data)
+        text = found.get("Name") or found.get("LEName")
+        if text:
+            names[h.node_name(dev).lower()] = text
+    return names
+
+
 def read_model(path):
     """SYSTEM hive -> Windows key model (see btsync/core.py)."""
     h = _open(path)
     model = {}
+    names = read_names(h)
+    ids = read_ids(h)
     for an in h.node_children(_keys(h)):
-        entry = model.setdefault(h.node_name(an).lower(), {"classic": {}, "le": {}})
+        entry = model.setdefault(h.node_name(an).lower(),
+                                 {"classic": {}, "le": {}, "names": {}, "ids": {}})
         for v in h.node_values(an):
             name = h.value_key(v)
             t, data = h.value_value(v)
@@ -70,6 +130,11 @@ def read_model(path):
                 else:
                     vals[h.value_key(v)] = bytes(data)
             entry["le"][h.node_name(dn).lower()] = vals
+    for adapter, entry in model.items():
+        entry["names"] = {dev: names[dev] for dev in list(entry["classic"]) + list(entry["le"])
+                          if dev in names}
+        entry["ids"] = {dev: ids[dev] for dev in list(entry["classic"]) + list(entry["le"])
+                        if dev in ids}
     return model
 
 

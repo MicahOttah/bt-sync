@@ -54,7 +54,8 @@ class HiveTests(unittest.TestCase):
 
         after = self.hive.read_model(self.path)
         expected = {a: {"classic": dict(e["classic"]),
-                        "le": {d: dict(v) for d, v in e["le"].items()}}
+                        "le": {d: dict(v) for d, v in e["le"].items()},
+                        "names": dict(e["names"]), "ids": dict(e["ids"])}
                     for a, e in before.items()}
         for adapter, sub, name, t, data in changes:
             value = int.from_bytes(data, "little") if t != core.REG_BINARY else data

@@ -190,7 +190,8 @@ def linux_devices(args):
 
 def import_model(model, args):
     """Copy the Windows keys in model into BlueZ. Returns the number of devices updated.
-    The caller backs up and stops bluetooth first."""
+    The caller backs up and stops bluetooth first.
+    model["moved"] holds {win_dev: linux_dev} for devices matched by Device ID."""
     changed = 0
     for adapter, data in model.items():
         adir = BT_DIR / colon(adapter)
@@ -198,20 +199,42 @@ def import_model(model, args):
             print(f"Skip adapter {colon(adapter)}: not present in {BT_DIR}")
             continue
         win_devs = set(data["classic"]) | set(data["le"])
+        moved = data.get("moved", {})
+
+        def folder_for(dev, can_move):
+            """(BlueZ folder of a Windows device, rename note).
+            The device may be known in Linux under another address: matched by
+            Device ID (moved), or an LE address that rolled (find_moved)."""
+            new = adir / colon(dev)
+            if (new / "info").exists():
+                return new, ""
+            old_dev = moved.get(dev)
+            old = adir / colon(old_dev) if old_dev else \
+                (find_moved(adir, dev, win_devs) if can_move else None)
+            if old is None or not (old / "info").exists():
+                return None, f"{colon(dev)}: not paired in Linux, skipped"
+            note = f"{old.name} -> {new.name}: renaming (device changed address)"
+            if args.dry_run:
+                return old, note
+            old.rename(new)
+            stale = adir / "cache" / old.name
+            if stale.exists():
+                stale.unlink()
+            return new, note
 
         for dev, key in data["classic"].items():
             if not wanted(dev, args):
                 continue
-            info = adir / colon(dev) / "info"
-            if not info.exists():
-                print(f"  {colon(dev)}: not paired in Linux, skipped")
+            folder, note = folder_for(dev, can_move=False)
+            if not folder:
+                print(f"  {note}")
                 continue
+            if note:
+                print(f"  {note}")
+            info = folder / "info"
             cp = load_info(info)
-            result = apply_classic(cp, key)
-            if result == "missing":
-                print(f"  {colon(dev)}: no [LinkKey] in Linux info, skipped")
-                continue
-            if result == "same":
+            result = apply_classic(cp, key, create=True)
+            if result == "same" and not note:
                 print(f"  {colon(dev)}: already in sync")
                 continue
             print(f"  {colon(dev)}: LinkKey updated")
@@ -222,27 +245,19 @@ def import_model(model, args):
         for dev, vals in data["le"].items():
             if "LTK" not in vals or not wanted(dev, args):
                 continue
-            ddir = adir / colon(dev)
-            if not ddir.exists():
-                old = find_moved(adir, dev, win_devs)
-                if not old:
-                    print(f"  {colon(dev)}: LE device not paired in Linux, skipped")
-                    continue
-                print(f"  {old.name} -> {colon(dev)}: renaming (device changed address)")
-                if args.dry_run:
-                    ddir = old
-                else:
-                    old.rename(ddir)
-                    stale = adir / "cache" / old.name
-                    if stale.exists():
-                        stale.unlink()
-            info = ddir / "info"
+            folder, note = folder_for(dev, can_move=True)
+            if not folder:
+                print(f"  {note}")
+                continue
+            if note:
+                print(f"  {note}")
+            info = folder / "info"
             cp = load_info(info)
-            sec, le_changed = apply_le(cp, vals, not args.irk_as_is)
+            sec, le_changed = apply_le(cp, vals, not args.irk_as_is, create=True)
             if not sec:
                 print(f"  {colon(dev)}: Linux has no LongTermKey section, skipped")
                 continue
-            if not le_changed and ddir.name == colon(dev):
+            if not le_changed and folder.name == colon(dev) and not note:
                 print(f"  {colon(dev)}: already in sync")
                 continue
             print(f"  {colon(dev)}: LE keys updated ({sec})")
@@ -301,13 +316,47 @@ def read_windows(hive_path):
 
 
 # ------------------------------------------------------------- sync
+def find_twin(linux, adapter, win_dev, entry, taken):
+    """The Linux device that is the same physical device as a Windows one whose
+    address differs: the same Bluetooth Device ID (PnP ID) both sides store.
+    linux: the Linux devices (adapter, dev, folder, info, name); taken: the
+    Linux addresses already matched to a Windows device. Returns that tuple or None."""
+    win_id = entry.get("ids", {}).get(win_dev)
+    if not win_id:
+        return None
+    cands = [t for t in linux if t[0] == adapter and (t[0], t[1]) not in taken
+             and core.same_device(core.device_id(t[3]), win_id)]
+    if len(cands) > 1:
+        name = entry.get("names", {}).get(win_dev)
+        if name:
+            cands = [t for t in cands if t[4] == name]
+    return cands[0] if len(cands) == 1 else None
+
+
 def plan(win, times, args, state):
     """One row per device: {adapter, dev, name, decision, newer, cp}.
-    decision: same, to_linux, to_windows, conflict, moved, only_linux, only_windows."""
+    decision: same, to_linux, to_windows, conflict, moved, only_linux, only_windows.
+    moved rows carry linux_dev when the Linux device has another address."""
     rows, seen = [], set()
-    for adapter, dev, ddir, cp, name in linux_devices(args):
-        if linux_fingerprint(cp) is None:
-            continue  # a leftover entry without keys: not paired, BlueZ ignores it too
+    linux = [t for t in linux_devices(args) if linux_fingerprint(t[3]) is not None]
+    here = {(t[0], t[1]): t for t in linux}
+
+    # The same device paired on both sides under different addresses: match the
+    # Windows entry to the Linux device by the Device ID (PnP ID) both store.
+    twins, taken = {}, set()
+    for adapter, entry in win.items():
+        known = set(entry["classic"]) | {d for d, v in entry["le"].items() if "LTK" in v}
+        for dev in sorted(known):
+            if (adapter, dev) in here or not wanted(dev, args):
+                continue
+            twin = find_twin(linux, adapter, dev, entry, taken)
+            if twin:
+                twins[(adapter, dev)] = twin
+                taken.add((twin[0], twin[1]))
+
+    for adapter, dev, ddir, cp, name in linux:
+        if any((t[0], t[1]) == (adapter, dev) for t in twins.values()):
+            continue  # shown once, under the address Windows knows it by
         entry = win.get(adapter)
         classic = entry["classic"].get(dev) if entry else None
         le = entry["le"].get(dev) if entry else None
@@ -330,9 +379,14 @@ def plan(win, times, args, state):
                 continue
             row = {"adapter": adapter, "dev": dev, "name": "", "cp": None, "newer": None,
                    "decision": "only_windows"}
+            twin = twins.get((adapter, dev))
             old = find_moved(adir, dev, set(entry["classic"]) | set(entry["le"])) \
-                if dev in entry["le"] and adir.is_dir() else None
-            if old:
+                if dev in entry["le"] and adir.is_dir() and not twin else None
+            if twin:
+                row.update(decision="moved", name=twin[4], cp=twin[3], linux_dev=twin[1],
+                           newer=core.newest((twin[2] / "info").stat().st_mtime,
+                                             times.get(adapter, {}).get(dev)))
+            elif old:
                 row.update(decision="moved",
                            name=load_info(old / "info").get("General", "Name", fallback=""))
             rows.append(row)
@@ -390,6 +444,8 @@ def run_sync(args, ask=None, apply=True):
                 for kind in ("classic", "le"):
                     if r["dev"] in win[r["adapter"]][kind]:
                         entry[kind][r["dev"]] = win[r["adapter"]][kind][r["dev"]]
+                if r.get("linux_dev"):
+                    entry.setdefault("moved", {})[r["dev"]] = r["linux_dev"]
         to_windows = [c for r in rows if r["decision"] == "to_windows"
                       for c in hive_changes(r["adapter"], r["dev"], r["cp"], win, not args.irk_as_is)]
         conflicts = [{"adapter": colon(r["adapter"]), "device": colon(r["dev"]), "name": r["name"],
